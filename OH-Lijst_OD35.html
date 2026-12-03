@@ -4574,6 +4574,11 @@ button.wg-author-link:hover { text-decoration: underline; text-underline-offset:
 //   3. Vervang de URL hieronder met die van jou
 //   4. Alternatief: gebruik Google Forms, Netlify Forms, Web3Forms, etc.
 const FORM_ENDPOINT = '/api/wijziging';
+// Pushmelding naar de beheerders met de app dat er een nieuw verzoek is. De server zoekt zelf de nieuwe
+// verzoeken op en stelt de tekst samen; vanaf hier gaat er alleen een seintje heen.
+function meldVerzoekAanAdmins() {
+  try { fetch(FORM_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'push-verzoek' }), keepalive: true }).catch(() => {}); } catch (_) {}
+}
 
 // ── Supabase configuratie ────────────────────────────────────────────────────
 const SUPABASE_URL = 'https://mxbtmbcgycjqapjzulrp.supabase.co';
@@ -4815,6 +4820,7 @@ async function vraagAccountVerwijdering() {
   try {
     const { error } = await db.from('wijzigingsverzoeken').insert(verzoek);
     if (error) throw error;
+    meldVerzoekAanAdmins();
     const { data: admins } = await db.from('admin_emails').select('email');
     fetch(FORM_ENDPOINT, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -6205,6 +6211,7 @@ list.addEventListener('submit', async e => {
       toelichting: payload.toelichting || null,
     });
     if (dbError) throw dbError;
+    meldVerzoekAanAdmins();
 
     // Haal admin e-mails op en stuur notificatie via serverless function
     const { data: admins } = await db.from('admin_emails').select('email');
@@ -6652,6 +6659,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const { error } = await db.from('wijzigingsverzoeken').insert(payload);
       if (error) throw error;
+      meldVerzoekAanAdmins();
       result.innerHTML = `<div style="color:#4a8c4a; padding:1rem; background:var(--paper-warm); margin-top:0.5rem;"><strong>✓ Verzoek verstuurd.</strong> We controleren je aanvraag.</div>`;
       btn.textContent = 'Verstuurd';
       // Auto-sluit modal na 2s
@@ -10931,6 +10939,7 @@ document.getElementById('history-suggest-send').addEventListener('click', async 
       toelichting: null,
     });
     if (error) throw error;
+    meldVerzoekAanAdmins();
     result.innerHTML = `<div style="color:#4a8c4a; padding:0.75rem; background:var(--paper-warm); margin-top:0.5rem;"><strong>✓ Voorstel verstuurd.</strong> Een admin beoordeelt je aanvraag.</div>`;
     document.getElementById('history-suggest-text').value = '';
     btn.textContent = 'Verstuurd';
@@ -10963,6 +10972,7 @@ if (ideeBtn) ideeBtn.addEventListener('click', async () => {
       toelichting: null,
     });
     if (error) throw error;
+    meldVerzoekAanAdmins();
     ideeBtn.textContent = '✓ Bedankt voor je idee!';
     if (isAdmin() && typeof loadWijzigingen === 'function') loadWijzigingen();
     setTimeout(() => { ideeBtn.disabled = false; ideeBtn.textContent = orig; }, 2500);
@@ -12589,6 +12599,7 @@ async function verzoekFotoVerwijderen(e, fotoId, fotoUrl, albumId) {
       toelichting: null,
     });
     if (error) throw error;
+    meldVerzoekAanAdmins();
     alert('Je verzoek tot verwijderen is ingediend. Een beheerder beoordeelt het.');
     if (isAdmin() && typeof loadWijzigingen === 'function') loadWijzigingen();
   } catch (err) {
@@ -13374,6 +13385,7 @@ function wkEligible() {
         const err = await res.text();
         throw new Error(err);
       }
+      meldVerzoekAanAdmins();
       form.style.display = 'none';
       success.style.display = 'block';
     } catch (err) {

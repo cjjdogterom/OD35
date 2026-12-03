@@ -3,8 +3,50 @@ const { Resend } = require('resend');
 const ALLOWED_ORIGINS = [
   'https://oudedelft35.com',
   'https://www.oudedelft35.com',
+  'https://oudedelft35.nl',
+  'https://www.oudedelft35.nl',
   'https://od-35.vercel.app',
 ];
+const HOOFDADMIN_EMAIL = 'cjj.dogterom@gmail.com';
+
+// Verzoeken waarover al een pushmelding is gestuurd (per serverinstantie; plus het tijdvenster hieronder).
+const gemeld = new Set();
+
+// Korte tekst per soort verzoek, uit de opgeslagen rij zelf (niet uit wat de browser meestuurt).
+function verzoekTekst(r) {
+  const wie = r.aanvrager_naam || r.aanvrager_email || 'Iemand';
+  switch (r.veld) {
+    case '__INSCHRIJVING__': return `Nieuwe inschrijving: ${wie}`;
+    case '__IDEE__': return `Nieuw idee van ${wie}`;
+    case '__GESCHIEDENIS__': return `Aanvulling geschiedenis van ${wie}`;
+    case '__FOTO_VERWIJDER__': return `${wie} vraagt een foto te verwijderen`;
+    case 'Account verwijderen': return `${wie} vraagt het account te verwijderen`;
+    default: return `Wijzigingsverzoek voor ${r.persoon || 'een persoon'} (${r.veld}) van ${wie}`;
+  }
+}
+
+// Pushmelding naar alleen de beheerders die in de app zijn ingelogd (wie uitlogt, verliest zijn push-token).
+async function pushNaarBeheerders() {
+  const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!SERVICE) return { verstuurd: 0 };
+  const { createClient } = require('@supabase/supabase-js');
+  const { stuurPush } = require('../lib/push');
+  const admin = createClient('https://mxbtmbcgycjqapjzulrp.supabase.co', SERVICE, { auth: { autoRefreshToken: false, persistSession: false } });
+  const { data: rijen } = await admin.from('wijzigingsverzoeken').select('id,persoon,veld,aanvrager_naam,aanvrager_email,aangemaakt_op')
+    .gte('aangemaakt_op', new Date(Date.now() - 3 * 60 * 1000).toISOString()).order('aangemaakt_op', { ascending: false }).limit(10);
+  const nieuw = (rijen || []).filter(r => !gemeld.has(r.id));
+  if (!nieuw.length) return { verstuurd: 0 };
+  nieuw.forEach(r => gemeld.add(r.id));
+  const { data: admins } = await admin.from('admins').select('email');
+  const beheerders = [...new Set([HOOFDADMIN_EMAIL, ...(admins || []).map(a => String(a.email || '').toLowerCase())].filter(Boolean))];
+  let verstuurd = 0;
+  for (const r of nieuw) {
+    const naar = beheerders.filter(e => e !== String(r.aanvrager_email || '').toLowerCase()); // niet naar wie het zelf aanvroeg
+    const res = await stuurPush(admin, naar, { titel: 'Nieuw verzoek', tekst: verzoekTekst(r), tab: 'wijzigingen' });
+    verstuurd += res.verstuurd || 0;
+  }
+  return { verstuurd };
+}
 
 module.exports = async function handler(req, res) {
   const origin = req.headers.origin || '';
@@ -16,6 +58,11 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   if (!isAllowed) return res.status(403).json({ error: 'Origin not allowed' });
+
+  if (req.body && req.body.type === 'push-verzoek') {
+    try { return res.status(200).json({ ok: true, ...(await pushNaarBeheerders()) }); }
+    catch (e) { return res.status(200).json({ ok: false }); }
+  }
 
   const { persoon, aanvrager_naam, aanvrager_email, veld, wijziging, toelichting, adminEmails } = req.body;
 
