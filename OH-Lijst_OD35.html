@@ -3410,6 +3410,8 @@ button.wg-author-link:hover { text-decoration: underline; text-underline-offset:
   gap: 0.75rem;
   padding: 1rem;
 }
+.in-app body { touch-action: pan-x pan-y; }
+.foto-lightbox img.foto-zoom { touch-action: none; transform-origin: 0 0; will-change: transform; }
 .foto-lightbox img {
   max-width: min(90vw, 1100px);
   max-height: 82vh;
@@ -4673,6 +4675,12 @@ document.addEventListener('click', e => {
   try { openGmail(JSON.parse(k.dataset.gmail)); } catch (_) {}
 });
 if (IN_APP) document.documentElement.classList.add('in-app');
+// In de app niet in- of uitzoomen (knijpen, dubbeltikken, focus op een invoerveld); alleen foto's kun je vergroten (fotoZoom).
+if (IN_APP) {
+  const vp = document.querySelector('meta[name="viewport"]');
+  if (vp && !/user-scalable/.test(vp.content)) vp.content += ', maximum-scale=1, user-scalable=no';
+  document.addEventListener('gesturestart', e => { if (!(e.target.closest && e.target.closest('.foto-zoom'))) e.preventDefault(); }, { passive: false });
+}
 let appPushToken = null;   // apparaatnummer voor pushmeldingen, krijgen we van de app
 function appBericht(type, data) {
   if (!IN_APP) return false;
@@ -12167,7 +12175,7 @@ function renderLightbox() {
     ? `<div class="foto-lightbox-pdf foto-pdf-preview" data-pdf-url="${escapeHtml(foto.url)}" onclick="event.stopPropagation(); openPdf('${escapeHtml(foto.url)}')" title="Klik om de PDF te openen">
          <div class="foto-pdf-fallback"><div class="foto-pdf-icon">📄</div><div class="foto-pdf-open">PDF laden…</div></div>
        </div>`
-    : `<img src="${escapeHtml(foto.url)}" alt="${escapeHtml(foto.bijschrift || '')}">`;
+    : `<img class="foto-zoom" src="${escapeHtml(foto.url)}" alt="${escapeHtml(foto.bijschrift || '')}">`;
   const onderschrift = isPdf
     ? `<div class="foto-lightbox-caption">📄 ${escapeHtml(foto.bijschrift || 'PDF-document')} · klik om te openen ↗</div>`
     : (foto.bijschrift ? `<div class="foto-lightbox-caption">${escapeHtml(foto.bijschrift)}</div>` : '');
@@ -12187,6 +12195,8 @@ function renderLightbox() {
   `;
   overlay.addEventListener('click', e => { if (e.target === overlay) closeLightbox(); });
   document.body.appendChild(overlay);
+  const zoomImg = overlay.querySelector('img.foto-zoom');
+  if (zoomImg) fotoZoom(zoomImg);
   if (isPdf) renderAllPdfPreviews();
 
   _lightboxKeyHandler = e => {
@@ -12195,6 +12205,58 @@ function renderLightbox() {
     if (e.key === 'ArrowRight') lightboxNav(1);
   };
   document.addEventListener('keydown', _lightboxKeyHandler);
+}
+
+// Foto vergroten: met twee vingers knijpen, slepen als hij vergroot is, dubbeltikken om in of uit te zoomen.
+// Werkt ook in de app, waar de rest van de pagina niet kan zoomen.
+function fotoZoom(img) {
+  let s = 1, x = 0, y = 0, start = null, laatsteTik = 0;
+  const vingers = new Map();
+  const zet = () => { img.style.transform = s === 1 ? '' : `translate(${x}px, ${y}px) scale(${s})`; };
+  const begrens = () => {
+    s = Math.min(5, Math.max(1, s));
+    if (s === 1) { x = 0; y = 0; return; }
+    const w = img.offsetWidth, h = img.offsetHeight;
+    x = Math.min(0, Math.max(w - w * s, x)); y = Math.min(0, Math.max(h - h * s, y));
+  };
+  const punt = e => { const r = img.getBoundingClientRect(); return { px: e.clientX - r.left + x, py: e.clientY - r.top + y }; };
+  img.addEventListener('pointerdown', e => {
+    img.setPointerCapture(e.pointerId);
+    vingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (vingers.size === 2) {
+      const [a, b] = [...vingers.values()];
+      const r = img.getBoundingClientRect();
+      start = { afstand: Math.hypot(a.x - b.x, a.y - b.y), s, x, y, mx: (a.x + b.x) / 2 - r.left + x, my: (a.y + b.y) / 2 - r.top + y };
+    } else if (vingers.size === 1) {
+      const nu = Date.now();
+      if (nu - laatsteTik < 300) {
+        const p = punt(e);
+        if (s > 1) { s = 1; x = 0; y = 0; } else { s = 2.5; x = p.px - p.px * s; y = p.py - p.py * s; begrens(); }
+        zet(); laatsteTik = 0; return;
+      }
+      laatsteTik = nu;
+      start = { sleep: true, sx: e.clientX, sy: e.clientY, x, y };
+    }
+  });
+  img.addEventListener('pointermove', e => {
+    if (!vingers.has(e.pointerId)) return;
+    vingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (vingers.size === 2 && start && start.afstand) {
+      const [a, b] = [...vingers.values()];
+      const f = Math.hypot(a.x - b.x, a.y - b.y) / (start.afstand || 1);
+      s = start.s * f;
+      x = start.mx - (start.mx - start.x) * (s / start.s);
+      y = start.my - (start.my - start.y) * (s / start.s);
+      begrens(); zet();
+    } else if (vingers.size === 1 && start && start.sleep && s > 1) {
+      x = start.x + e.clientX - start.sx; y = start.y + e.clientY - start.sy;
+      begrens(); zet();
+    }
+  });
+  const los = e => { vingers.delete(e.pointerId); if (vingers.size === 1) { const v = [...vingers.values()][0]; start = { sleep: true, sx: v.x, sy: v.y, x, y }; } else if (!vingers.size) start = null; };
+  img.addEventListener('pointerup', los);
+  img.addEventListener('pointercancel', los);
+  img.addEventListener('click', e => e.stopPropagation());
 }
 
 function lightboxNav(dir) {
